@@ -1,6 +1,6 @@
 #!/usr/bin/perl
 
-use 5.010;
+use 5.008;
 use strict;
 use warnings;
 
@@ -9,12 +9,15 @@ use Pod::Usage;
 use Readonly;
 use HTML::TreeBuilder;
 use URI;
+use LWP::UserAgent;
+use Encode;
 
 binmode STDOUT, ':encoding(UTF-8)';
 
-our $VERSION = '2015-09-01';
+our $VERSION = '2026-02-15';
 
-Readonly my @SUPORTED_DICTS => qw{
+Readonly my @SUPORTED_DICTS => [
+  qw{
   encz.en encz.cz gecz.ge
   gecz.cz frcz.fr frcz.cz
   itcz.it itcz.cz spcz.sp
@@ -22,14 +25,15 @@ Readonly my @SUPORTED_DICTS => qw{
   lacz.la lacz.cz eocz.eo
   eocz.cz eosk.eo eosk.sk
   plcz.pl plcz.cz
-};
-Readonly my @LANGS = qw{cz en ge fr it la ru sp eo pl};
+  }
+];
+Readonly my @LANGS => [qw{cz en ge fr it la ru sp eo pl}];
 Readonly my $DEFAULT_SHOWED_RESULTS => 10;
 
 sub make_dictdir {
     my $from = shift;
     my $to   = shift;
-    $from //= 'cz' eq $to ? 'en' : 'cz';
+    $from = 'cz' eq $to ? 'en' : 'cz' unless defined $from;
 
     $from eq $to
       and pod2usage('Vstupní a výstupní jazyk nesmí být stejný.');
@@ -78,7 +82,11 @@ $dictdir //= make_dictdir( $from, $to );
       );
 }
 
-my $slovnik_url = URI->new('http://www.slovnik.cz/');
+my $ua = LWP::UserAgent->new;
+$ua->timeout(10);
+$ua->agent('slovnik.pl/' . $VERSION);
+
+my $slovnik_url = URI->new('https://www.slovnik.cz/');
 $slovnik_url->path('bin/mld.fpl');
 $slovnik_url->query_form(
     dictdir => $dictdir,
@@ -86,9 +94,24 @@ $slovnik_url->query_form(
     lines   => $results,
 );
 
-my $html = HTML::TreeBuilder->new_from_url( $slovnik_url->as_string );
+my $response = $ua->get($slovnik_url->as_string);
 
-say join qq{\n}, map { $_->as_text } $html->look_down( 'class' => 'pair' );
+if ($response->is_success) {
+    my $html = HTML::TreeBuilder->new_from_content($response->decoded_content);
+    
+    my @pairs = $html->look_down('class' => 'pair');
+    for my $pair (@pairs) {
+        my $text = $pair->as_text;
+        # Fix double-encoded UTF-8 characters (convert sequences like "Ã³" back to "ó")
+        utf8::encode($text);  # Convert to raw bytes
+        $text = Encode::decode('UTF-8', $text);  # Then decode properly
+        print "$text\n";
+    }
+    
+    $html->delete();
+} else {
+    die "Request failed: " . $response->status_line . "\n";
+}
 
 __END__
 
@@ -178,6 +201,8 @@ Neoficiální cli pro webové stránky slovnik.cz. Umožňuje pomocí příkazov
  L<Readonly>
  L<HTML::TreeBuilder>
  L<URI>
+ L<LWP::UserAgent>
+ L<Encode>
 
 
 =head1 INCOMPATIBILITIES
